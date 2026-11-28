@@ -29,7 +29,9 @@ jobs:
           model: opencode/big-pickle
           use_github_token: true
           prompt: |
-            Review this pull request against the project conventions in CONTRIBUTING.md:
+            Review this pull request against the project conventions in CONTRIBUTING.md.
+            This is a read-only review: don't edit, create or delete files in the
+            checkout (use /tmp for scratch work), and don't commit.
 
             Code quality:
             - Must pass `cargo fmt --all -- --check`

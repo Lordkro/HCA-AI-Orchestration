@@ -273,11 +273,10 @@ fn model_mistake(error: &LlmError) -> Option<Mistake> {
 /// - `write_file {...}`: a tool's name right before its arguments, also
 ///   with a colon, in backticks or in parentheses (`write_file({...})`).
 ///
-/// Calls a model only mentions in prose don't run: all of them count only
-/// when the reply holds nothing else (but fences, backticks and
-/// `<tool_call>` tags); otherwise only a call that ends the reply right
-/// after a full sentence counts, as when a model says what it decided and
-/// then writes the call ("I approve the work. `submit_work {...}`").
+/// They count only when the reply holds nothing else (but fences, backticks
+/// and `<tool_call>` tags). Text can't tell a call a model meant from one it
+/// mentions ("don't run `submit_work {...}`"), so a reply with any prose
+/// runs nothing; the model is reminded to call the tool and does it then.
 ///
 /// Only an exact name of one of the request's tools, with an object of
 /// arguments, counts. Anything else is left as text, so ordinary JSON in a
@@ -312,13 +311,9 @@ fn tool_calls_in_text(content: &str, tools: &[crate::ToolSpec]) -> Vec<(String, 
     }
     rest.push_str(&content[last_end..]);
     if is_markup(&rest) {
-        return found_calls.into_iter().map(|(_, _, call)| call).collect();
-    }
-    match found_calls.pop() {
-        Some((from, end, call)) if is_markup(&content[end..]) && ends_sentence(&content[..from]) => {
-            vec![call]
-        }
-        _ => Vec::new(),
+        found_calls.into_iter().map(|(_, _, call)| call).collect()
+    } else {
+        Vec::new()
     }
 }
 
@@ -361,19 +356,6 @@ fn is_markup(text: &str) -> bool {
         .all(|c| c.is_whitespace() || matches!(c, '`' | '(' | ')' | ':'))
 }
 
-/// Whether `text` ends a sentence, ignoring trailing whitespace and
-/// backticks. Before a fence a colon counts too ("Here it is:" and a
-/// fenced call), since models introduce a call that way.
-fn ends_sentence(text: &str) -> bool {
-    let text = text.trim_end();
-    let (text, fenced) = match text.strip_suffix("```json").or_else(|| text.strip_suffix("```")) {
-        Some(head) => (head, true),
-        None => (text.trim_end_matches('`'), false),
-    };
-    let text = text.trim_end();
-    text.ends_with(['.', '!', '?']) || (fenced && text.ends_with(':'))
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -404,7 +386,8 @@ mod tests {
 
     #[test]
     fn fenced_calls_and_string_arguments_are_recovered() {
-        let text = "Here it is:\n```json\n{\"name\": \"submit_work\", \"arguments\": \"{\\\"summary\\\": \\\"ok\\\"}\"}\n```";
+        let text =
+            "```json\n{\"name\": \"submit_work\", \"arguments\": \"{\\\"summary\\\": \\\"ok\\\"}\"}\n```";
         assert_eq!(
             tool_calls_in_text(text, &tools()),
             vec![("submit_work".to_owned(), json!({"summary": "ok"}))]
@@ -427,19 +410,14 @@ mod tests {
     }
 
     #[test]
-    fn a_call_after_the_verdict_ends_the_reply() {
-        // What qwen3:8b wrote as a critic.
-        let text = "The tests are real and passing. I approve the work. submit_work {\"summary\": \"ok\"}";
-        assert_eq!(
-            tool_calls_in_text(text, &tools()),
-            vec![("submit_work".to_owned(), json!({"summary": "ok"}))]
-        );
-    }
-
-    #[test]
     fn calls_mentioned_in_prose_are_left_alone() {
         for text in [
             "The example call is `submit_work {\"summary\": \"x\"}`, but first I'll run the tests.",
+            "Do not run this. `submit_work {\"summary\": \"x\"}`",
+            "Do not run this example:\n```json\n{\"name\": \"submit_work\", \"arguments\": {\"summary\": \"x\"}}\n```",
+            // Even a verdict and then the call (as qwen3:8b wrote) only
+            // gets a reminder; the model then makes the call properly.
+            "I approve the work. submit_work {\"summary\": \"ok\"}",
             "Use {\"name\": \"write_file\", \"arguments\": {\"path\": \"a\"}} later; now I read the file.",
             "Calling write_file({\"path\": \"a\", \"content\": \"\"}) would overwrite it, so I won't.",
             "The example call is `submit_work {\"summary\": \"x\"}`.",

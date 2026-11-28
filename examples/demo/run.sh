@@ -44,6 +44,12 @@ fi
 say "Building HCA"
 cargo build --release --locked -p hca
 
+# The sandbox runs agent commands as UID 1000. When that isn't you, let
+# HCA make the workspaces writable for it (mode 777 instead of 755).
+if [[ $(id -u) != 1000 ]] && grep -q '^[[:space:]]*user[[:space:]]*=[[:space:]]*"1000:1000"' "$CONFIG"; then
+  echo "note: you aren't UID 1000, the sandbox's user, so the demo's files are made world-writable"
+  umask 000
+fi
 mkdir -p "$DATA" "$OUT/files"
 ln -sfn "$RUN_ID" "$DEMO_DIR/output/latest"
 export RUST_LOG=${RUST_LOG:-info,sqlx=warn,hca_agents=debug}
@@ -61,7 +67,7 @@ trap 'kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null || true' EXIT
 api() { curl -sf --max-time 60 -H "Authorization: Bearer $HCA_TOKEN" -H 'Content-Type: application/json' "$@"; }
 
 for _ in $(seq 60); do
-  api "$BASE/api/health" >/dev/null 2>&1 && break
+  api --max-time 5 "$BASE/api/health" >/dev/null 2>&1 && break
   kill -0 $SERVER 2>/dev/null || { tail -20 "$OUT/hca.log"; die "HCA exited during startup"; }
   sleep 1
 done
