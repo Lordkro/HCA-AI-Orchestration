@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{http_client, join_url};
-use crate::http::{null_as_default, parse_arguments, post_json};
+use crate::http::{null_as_default, parse_arguments, post_json_unless};
 use crate::{
     BoxFuture, ChatRequest, ChatResponse, LlmError, LlmProvider, Message, RetryConfig, StopReason, ToolCall,
     Usage,
@@ -106,8 +106,30 @@ impl OllamaProvider {
     async fn send(&self, request: &ChatRequest) -> Result<ChatResponse, LlmError> {
         let url = join_url(&self.base_url, "api/chat");
         let body = self.body(request);
-        let response: WireResponse =
-            post_json("ollama", &self.retry, || self.client.post(&url), &body).await?;
+        let response: WireResponse = match post_json_unless(
+            "ollama",
+            &self.retry,
+            || self.client.post(&url),
+            &body,
+            is_tool_call_parse_error,
+        )
+        .await
+        {
+            Ok(response) => response,
+            // The model wrote a tool call Ollama couldn't parse. That's
+            // the model's mistake, not an outage: answer as Ollama does
+            // for other dropped calls (an empty reply), so the agent
+            // tells the model and the run goes on.
+            Err(error) if is_tool_call_parse_error(&error) => {
+                return Ok(ChatResponse {
+                    content: String::new(),
+                    tool_calls: Vec::new(),
+                    stop: StopReason::EndTurn,
+                    usage: Usage::default(),
+                });
+            }
+            Err(error) => return Err(error),
+        };
 
         let mut content = response.message.content;
         let mut calls: Vec<(String, Value)> = response
@@ -200,6 +222,13 @@ fn normalize_arguments(value: Value) -> Value {
         Value::Null => serde_json::json!({}),
         other => other,
     }
+}
+
+/// Ollama's answer when a model's tool call isn't valid JSON (or XML, for
+/// Qwen's templates): HTTP 500 with "error parsing tool call", e.g. for
+/// gpt-oss and qwen3.6. Other models get an empty reply instead.
+fn is_tool_call_parse_error(error: &LlmError) -> bool {
+    matches!(error, LlmError::Status { status: 500, body, .. } if body.contains("error parsing tool call"))
 }
 
 /// Tool calls a model wrote as text instead of in Ollama's `tool_calls`

@@ -261,6 +261,43 @@ async fn ollama_tool_calls_written_as_text_become_calls() {
 }
 
 #[tokio::test]
+async fn ollama_tool_call_parse_errors_become_an_empty_reply_at_once() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(500).set_body_string(
+            r#"{"error":"error parsing tool call: raw='{\"command\":\"pytest\"]}', err=invalid character"}"#,
+        ))
+        .mount(&server)
+        .await;
+
+    let provider = ProviderConfig::Ollama { base_url: server.uri(), num_ctx: Some(16_384), think: None };
+    let llm = config(provider, "gpt-oss:20b").build_with_env(env).unwrap();
+    let response = llm.chat(ROLE, &conversation(), &budget()).await.unwrap();
+
+    assert_eq!(response.stop, StopReason::EndTurn);
+    assert!(response.content.is_empty() && response.tool_calls.is_empty(), "{response:?}");
+    assert_eq!(response.usage.total(), 0);
+    assert_eq!(server.received_requests().await.unwrap().len(), 1, "resending won't fix the model's answer");
+}
+
+#[tokio::test]
+async fn other_ollama_server_errors_are_still_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500).set_body_string(r#"{"error":"model runner crashed"}"#))
+        .mount(&server)
+        .await;
+
+    let provider = ProviderConfig::Ollama { base_url: server.uri(), num_ctx: Some(16_384), think: None };
+    let llm = config(provider, "qwen3:8b").build_with_env(env).unwrap();
+    let err = llm.chat(ROLE, &conversation(), &budget()).await.unwrap_err();
+
+    assert!(matches!(err, LlmError::Status { status: 500, .. }), "{err:?}");
+    assert!(server.received_requests().await.unwrap().len() > 1);
+}
+
+#[tokio::test]
 async fn server_errors_are_retried_then_succeed() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
