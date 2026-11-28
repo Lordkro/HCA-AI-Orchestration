@@ -120,13 +120,20 @@ impl OllamaProvider {
             // answers its other mistakes, so the agent tells the model and
             // the run goes on, instead of the job failing.
             Err(error) => {
+                // Ollama ran the model before it found the mistake but
+                // doesn't say how many tokens that took; charge the most it
+                // could have, so repeated mistakes still use up the budget.
+                let usage = Usage {
+                    input_tokens: crate::estimate_request_tokens(request),
+                    output_tokens: u64::from(request.max_tokens),
+                };
                 return match model_mistake(&error) {
                     // An empty reply, as Ollama gives for other dropped calls.
                     Some(Mistake::UnparsableCall) => Ok(ChatResponse {
                         content: String::new(),
                         tool_calls: Vec::new(),
                         stop: StopReason::EndTurn,
-                        usage: Usage::default(),
+                        usage,
                     }),
                     // The call itself, so the toolbox answers "no tool named".
                     Some(Mistake::UnknownTool(name)) => Ok(ChatResponse {
@@ -137,7 +144,7 @@ impl OllamaProvider {
                             arguments: json!({}),
                         }],
                         stop: StopReason::ToolUse,
-                        usage: Usage::default(),
+                        usage,
                     }),
                     None => Err(error),
                 };
@@ -328,23 +335,22 @@ fn call_head(before: &str) -> &str {
 }
 
 /// Whether text found at `before`/`after` is a call the model meant to
-/// make, not one it mentions: it starts its own line (after a backtick or
-/// `<tool_call>` at most), or nothing but closing marks follows it, as when
-/// a model says what it decided and then writes the call. "The call would
-/// be `submit {...}`, but first ..." is prose.
+/// make, not one it mentions. It must start its own line (after a backtick
+/// or `<tool_call>` at most), or start a sentence and end the reply, as when
+/// a model says what it decided and then writes the call. "The call would be
+/// `submit {...}`." is prose, wherever it stands.
 fn meant_as_call(before: &str, after: &str) -> bool {
     let line = before.rsplit('\n').next().unwrap_or_default();
-    let starts_line = line
-        .trim()
-        .trim_start_matches("<tool_call>")
-        .trim_matches(|c: char| c.is_whitespace() || c == '`')
-        .is_empty();
+    let lead = line.trim_end_matches(|c: char| c.is_whitespace() || c == '`');
+    let lead = lead.strip_suffix("<tool_call>").unwrap_or(lead).trim_end();
+    let starts_line = lead.is_empty();
+    let starts_sentence = starts_line || lead.ends_with(['.', '!', '?', ':']);
     let ends_reply = after
-        .trim_matches(|c: char| c.is_whitespace() || matches!(c, ')' | '`' | '.'))
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, ')' | '`'))
         .trim_start_matches("</tool_call>")
         .trim_matches(|c: char| c.is_whitespace() || c == '`')
         .is_empty();
-    starts_line || ends_reply
+    starts_line || (starts_sentence && ends_reply)
 }
 
 #[cfg(test)]
@@ -415,6 +421,9 @@ mod tests {
             "The example call is `submit_work {\"summary\": \"x\"}`, but first I'll run the tests.",
             "Use {\"name\": \"write_file\", \"arguments\": {\"path\": \"a\"}} later; now I read the file.",
             "Calling write_file({\"path\": \"a\", \"content\": \"\"}) would overwrite it, so I won't.",
+            "The example call is `submit_work {\"summary\": \"x\"}`.",
+            "The example call is `submit_work {\"summary\": \"x\"}`",
+            "Next I would use {\"name\": \"submit_work\", \"arguments\": {\"summary\": \"x\"}}",
         ] {
             assert_eq!(tool_calls_in_text(text, &tools()), vec![], "{text}");
         }

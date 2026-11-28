@@ -49,7 +49,8 @@ cp "$HERE/test_acceptance.py" "$scratch/acceptance/"
 # tests write scratch files next to themselves).
 pytest_in() {
   local dir=$1 mode=$2; shift 2
-  docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL \
+  # As the host user: the scratch folders are private to it (mktemp).
+  docker run --rm --user "$(id -u):$(id -g)" --network none --read-only --tmpfs /tmp --cap-drop ALL \
     --security-opt no-new-privileges --pids-limit 256 --memory 1g \
     -v "$dir:/w:$mode,Z" -w /w -e PYTHONPATH=/w -e PYTHONDONTWRITEBYTECODE=1 "$IMAGE" \
     timeout 300 python -m pytest -q -p no:cacheprovider "$@"

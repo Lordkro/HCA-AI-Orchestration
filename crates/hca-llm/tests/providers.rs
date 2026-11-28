@@ -277,7 +277,8 @@ async fn ollama_tool_call_parse_errors_become_an_empty_reply_at_once() {
 
     assert_eq!(response.stop, StopReason::EndTurn);
     assert!(response.content.is_empty() && response.tool_calls.is_empty(), "{response:?}");
-    assert_eq!(response.usage.total(), 0);
+    assert!(response.usage.input_tokens > 0, "the prompt was processed: {:?}", response.usage);
+    assert_eq!(response.usage.output_tokens, 1_000, "the most the model could have written");
     assert_eq!(server.received_requests().await.unwrap().len(), 1, "resending won't fix the model's answer");
 }
 

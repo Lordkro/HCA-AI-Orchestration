@@ -31,7 +31,7 @@ for tool in cargo curl jq; do
 done
 
 OLLAMA_URL=$(sed -n 's/^[[:space:]]*base_url[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$CONFIG" | head -1)
-TAGS=$(curl -sf "$OLLAMA_URL/api/tags") || die "Ollama isn't reachable at $OLLAMA_URL"
+TAGS=$(curl -sf --max-time 10 "$OLLAMA_URL/api/tags") || die "Ollama isn't reachable at $OLLAMA_URL"
 for model in $(sed -n 's/^[[:space:]]*model[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$CONFIG" | sort -u); do
   jq -e --arg m "$model" '.models | any(.name == $m)' <<<"$TAGS" >/dev/null \
     || die "Ollama doesn't have $model; run: ollama pull $model"
