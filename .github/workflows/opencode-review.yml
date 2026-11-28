@@ -9,6 +9,9 @@ jobs:
     # Pull requests from forks get no secrets, so the review can't run there.
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    # Reviews take 1 to 10 minutes. Without a limit, a hung one holds the
+    # check for GitHub's default of 6 hours.
+    timeout-minutes: 30
     permissions:
       id-token: write
       contents: read
