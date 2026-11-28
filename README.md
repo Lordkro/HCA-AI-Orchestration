@@ -40,6 +40,40 @@ export XAI_API_KEY=...        # only for the providers your roles use
 
 Without Docker, HCA still runs, but agents can't run commands or tests; reviewers then judge by reading the code.
 
+## Demo
+
+`examples/demo/run.sh` runs a whole project end to end on local models: it starts HCA with its own config and data folder, submits an idea, prints progress until the project ends, and saves the tasks, activity log and the files the agents wrote under `examples/demo/output/`.
+
+```sh
+ollama pull gemma4:12b                                # needs Ollama 0.40 or newer
+examples/demo/run.sh                                  # a small Python module with pytest tests
+examples/demo/run.sh "a CLI that converts CSV to JSON"  # or your own idea
+DEMO_CONFIG=my-demo.toml examples/demo/run.sh           # with other models or limits
+```
+
+It uses `gemma4:12b` for every role, with small limits (4 tasks, 400k tokens, 40 steps per agent run). Five runs of the default idea per model, on an RX 6800 (16 GB) with Ollama 0.40.19 on Vulkan, every model fully on the GPU and with the same config (Qwen models with `think = false`):
+
+| Model | Generation | Prompt | Completed | Time (median) | Tests written (all passing) |
+| --- | --- | --- | --- | --- | --- |
+| `gemma4:12b` | 85 tok/s | 950 tok/s | 5 of 5 | 95 s | 6 to 9 |
+| `qwen3.5:9b` | 67 tok/s | 1,600 tok/s | 4 of 5 | 68 s | 11 to 15 |
+| `gpt-oss:20b` | 88 tok/s | 1,740 tok/s | 4 of 5 | 65 s (one run 11 min) | 6 to 11 |
+| `ministral-3:14b` | 45 tok/s | 960 tok/s | 2 of 5 | 61 s | 8 to 9 |
+| `qwen3:8b` | 69 tok/s | 1,410 tok/s | 2 of 5 | 110 s | 1 |
+| `qwen2.5-coder:7b` | 85 tok/s | 1,690 tok/s | 0 of 5 | – | – |
+
+Most failures were a model going in circles until the project's token budget ran out; `qwen2.5-coder:7b` instead planned research and spec tasks it then couldn't finish. `qwen3.6:35b` doesn't fit a 16 GB card (35 GB loaded at a 32k context, 40% on the GPU) and reads prompts at about 23 tok/s, so each call spends minutes on its prompt. A model that doesn't fit in VRAM is slower by an order of magnitude or more; check `ollama ps`. Models this small slip often (an empty reply, a tool call written as text, a stop without submitting); HCA recovers from these, and the demo prints the ones it saw.
+
+### A harder demo, scored by hidden tests
+
+`examples/demo/inventory/run.sh` asks for a small package with an exact API (`idea.txt`): a data model with error rules, JSON storage that rejects malformed data, and an argparse CLI with four subcommands, each with tests. When the project ends, two suites run against what the agents built: their own tests, and `test_acceptance.py`, 16 tests of the spec that the agents never see. Each suite runs in the `hca-sandbox` image on its own throwaway copy, and the acceptance copy holds only the package and the hidden test, so nothing the agents wrote (a `conftest.py`, say) can change how it's scored. The run passes only when the project completes and every acceptance test passes.
+
+```sh
+examples/demo/inventory/run.sh
+```
+
+It allows 6 tasks and 1M tokens (`examples/demo/inventory/hca.toml`). With `gemma4:12b` on the RX 6800 it passed 3 runs out of 3: each planned three tasks (models, storage, CLI), took 21 to 25 minutes and 510k to 840k tokens, and passed all 16 acceptance tests and its own 17 to 24. (Those runs predate one clarification to `idea.txt`: it now names the JSON keys `storage.py` must write, which the acceptance tests rely on.)
+
 ## Crates
 
 | Crate | Purpose |

@@ -129,8 +129,15 @@ fn scrub_schema(value: &mut Map<String, Value>) {
             value.remove("format");
         }
     }
-    for child in value.values_mut() {
-        scrub_value(child);
+    for (key, child) in value.iter_mut() {
+        match (key.as_str(), child) {
+            // Keys here are field names, not keywords: a field called
+            // `title` or `format` must survive. Only the values are schemas.
+            ("properties" | "patternProperties", Value::Object(fields)) => {
+                fields.values_mut().for_each(scrub_value);
+            }
+            (_, child) => scrub_value(child),
+        }
     }
 }
 
@@ -372,6 +379,38 @@ mod tests {
         assert!(!text.contains("$defs"), "{text}");
         assert!(!text.contains("uint"), "{text}");
         assert_eq!(spec.parameters["properties"]["item"]["type"], "object");
+    }
+
+    /// A field whose name is also a schema keyword.
+    #[derive(JsonSchema)]
+    #[expect(dead_code, reason = "only the schema is used")]
+    struct Titled {
+        /// The task's title.
+        title: String,
+        /// A file format.
+        format: String,
+        items: Vec<TitledItem>,
+    }
+
+    #[derive(JsonSchema)]
+    #[expect(dead_code, reason = "only the schema is used")]
+    struct TitledItem {
+        title: String,
+    }
+
+    #[test]
+    fn fields_named_like_keywords_are_kept() {
+        let spec = ToolSpec::of::<Titled>("titled", "A tool");
+        let properties = &spec.parameters["properties"];
+        assert_eq!(properties["title"]["type"], "string", "{}", spec.parameters);
+        assert_eq!(properties["format"]["type"], "string", "{}", spec.parameters);
+        assert_eq!(
+            properties["items"]["items"]["properties"]["title"]["type"], "string",
+            "{}",
+            spec.parameters
+        );
+        // The keyword itself is still dropped.
+        assert!(spec.parameters.get("title").is_none(), "{}", spec.parameters);
     }
 
     #[test]

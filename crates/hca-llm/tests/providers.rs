@@ -235,6 +235,94 @@ async fn ollama_sends_options_and_gets_unique_call_ids() {
 }
 
 #[tokio::test]
+async fn ollama_tool_calls_written_as_text_become_calls() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "message": {"role": "assistant", "content": "`read_file {\"path\": \"a.py\"}`"},
+            "done": true,
+            "done_reason": "stop",
+            "prompt_eval_count": 50,
+            "eval_count": 10
+        })))
+        .mount(&server)
+        .await;
+
+    let provider = ProviderConfig::Ollama { base_url: server.uri(), num_ctx: Some(16_384), think: None };
+    let llm = config(provider, "qwen2.5-coder:7b").build_with_env(env).unwrap();
+    let response = llm.chat(ROLE, &conversation(), &budget()).await.unwrap();
+
+    assert_eq!(response.stop, StopReason::ToolUse);
+    assert_eq!(response.content, "`read_file {\"path\": \"a.py\"}`", "the reply text is kept");
+    assert_eq!(response.tool_calls.len(), 1);
+    assert_eq!(response.tool_calls[0].name, "read_file");
+    assert_eq!(response.tool_calls[0].arguments, json!({"path": "a.py"}));
+}
+
+#[tokio::test]
+async fn ollama_tool_call_parse_errors_become_an_empty_reply_at_once() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(500).set_body_string(
+            r#"{"error":"error parsing tool call: raw='{\"command\":\"pytest\"]}', err=invalid character"}"#,
+        ))
+        .mount(&server)
+        .await;
+
+    let provider = ProviderConfig::Ollama { base_url: server.uri(), num_ctx: Some(16_384), think: None };
+    let llm = config(provider, "gpt-oss:20b").build_with_env(env).unwrap();
+    let response = llm.chat(ROLE, &conversation(), &budget()).await.unwrap();
+
+    assert_eq!(response.stop, StopReason::EndTurn);
+    assert!(response.content.is_empty() && response.tool_calls.is_empty(), "{response:?}");
+    assert!(response.usage.input_tokens > 0, "the prompt was processed: {:?}", response.usage);
+    assert_eq!(response.usage.output_tokens, 1_000, "the most the model could have written");
+    let reserved = hca_llm::estimate_request_tokens(&llm.request(ROLE, &conversation()).unwrap());
+    assert_eq!(response.usage.total(), reserved, "charged the call's reservation, no more");
+    assert_eq!(server.received_requests().await.unwrap().len(), 1, "resending won't fix the model's answer");
+}
+
+#[tokio::test]
+async fn ollama_unknown_tool_errors_become_that_call_at_once() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(
+            ResponseTemplate::new(500).set_body_string(r#"{"error":"tool 'list_files' not found"}"#),
+        )
+        .mount(&server)
+        .await;
+
+    let provider = ProviderConfig::Ollama { base_url: server.uri(), num_ctx: Some(16_384), think: None };
+    let llm = config(provider, "ministral-3:14b").build_with_env(env).unwrap();
+    let response = llm.chat(ROLE, &conversation(), &budget()).await.unwrap();
+
+    assert_eq!(response.stop, StopReason::ToolUse);
+    assert_eq!(response.tool_calls.len(), 1);
+    assert_eq!(response.tool_calls[0].name, "list_files");
+    assert_eq!(response.tool_calls[0].arguments, json!({}));
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn other_ollama_server_errors_are_still_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500).set_body_string(r#"{"error":"model runner crashed"}"#))
+        .mount(&server)
+        .await;
+
+    let provider = ProviderConfig::Ollama { base_url: server.uri(), num_ctx: Some(16_384), think: None };
+    let llm = config(provider, "qwen3:8b").build_with_env(env).unwrap();
+    let err = llm.chat(ROLE, &conversation(), &budget()).await.unwrap_err();
+
+    assert!(matches!(err, LlmError::Status { status: 500, .. }), "{err:?}");
+    assert!(server.received_requests().await.unwrap().len() > 1);
+}
+
+#[tokio::test]
 async fn server_errors_are_retried_then_succeed() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

@@ -23,11 +23,29 @@ pub(crate) async fn post_json<T: DeserializeOwned>(
     build: impl Fn() -> reqwest::RequestBuilder,
     body: &serde_json::Value,
 ) -> Result<T, LlmError> {
+    post_json_unless(provider, retry, build, body, |_| false).await
+}
+
+/// [`post_json`], except that errors matching `final_error` are returned at
+/// once instead of retried: for a provider whose error statuses can mean
+/// "the model's answer was malformed", which a resend won't fix.
+pub(crate) async fn post_json_unless<T: DeserializeOwned>(
+    provider: &str,
+    retry: &RetryConfig,
+    build: impl Fn() -> reqwest::RequestBuilder,
+    body: &serde_json::Value,
+    final_error: impl Fn(&LlmError) -> bool,
+) -> Result<T, LlmError> {
     let mut attempt = 0;
     loop {
         let result = send_once(provider, build().json(body)).await;
         match result {
-            Err(err) if err.is_retryable() && err.is_unbilled() && attempt < retry.max_retries => {
+            Err(err)
+                if err.is_retryable()
+                    && err.is_unbilled()
+                    && !final_error(&err)
+                    && attempt < retry.max_retries =>
+            {
                 let delay = retry.base_delay_ms.saturating_mul(1 << attempt.min(16));
                 tokio::time::sleep(Duration::from_millis(delay)).await;
                 attempt += 1;

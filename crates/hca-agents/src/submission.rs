@@ -91,6 +91,15 @@ pub struct PlannedTask {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Plan {
     /// The tasks, in a sensible order.
+    // The fields are spelled out because some chat templates show models
+    // only the top level of a schema: Ollama's for gpt-oss drops the
+    // properties of objects inside arrays, so the model never saw `title`.
+    #[schemars(
+        description = "The tasks, in a sensible order. Each task is an object with: `title` (string, a \
+                              short name), `description` (string, everything the agent needs), `role` \
+                              (\"research\", \"spec\" or \"coder\") and `depends_on` (0-based positions of \
+                              earlier tasks that must finish first; may be empty)."
+    )]
     pub tasks: Vec<PlannedTask>,
 }
 

@@ -9,6 +9,9 @@ jobs:
     # Pull requests from forks get no secrets, so the review can't run there.
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    # Reviews take 1 to 10 minutes. Without a limit, a hung one holds the
+    # check for GitHub's default of 6 hours.
+    timeout-minutes: 15
     permissions:
       id-token: write
       contents: read
@@ -26,7 +29,9 @@ jobs:
           model: opencode/big-pickle
           use_github_token: true
           prompt: |
-            Review this pull request against the project conventions in CONTRIBUTING.md:
+            Review this pull request against the project conventions in CONTRIBUTING.md.
+            This is a read-only review: don't edit, create or delete files in the
+            checkout (use /tmp for scratch work), and don't commit.
 
             Code quality:
             - Must pass `cargo fmt --all -- --check`
