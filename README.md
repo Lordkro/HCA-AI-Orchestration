@@ -50,7 +50,7 @@ examples/demo/run.sh                                  # a small Python module wi
 examples/demo/run.sh "a CLI that converts CSV to JSON"  # or your own idea
 ```
 
-It uses `qwen3:8b` for every role, with small limits (4 tasks, 400k tokens). With the whole model on the GPU, planning takes seconds and a task a minute or two. If part of the model runs on the CPU (for example because another program holds GPU memory), each call can take minutes, and a run about an hour; raise `DEMO_TIMEOUT_MIN` and the run timeouts in `examples/demo/hca.toml` if it times out. Models this small slip often (an empty reply, a tool call written as text, a stop without submitting); HCA recovers from these, and the demo prints the ones it saw.
+It uses `qwen3:8b` for every role, with small limits (4 tasks, 400k tokens). With the whole model on the GPU (an RX 6800, 16 GB) the default idea completed in about 2 minutes, with most model calls taking 1–3 seconds. With part of the model on the CPU (for example because another program holds GPU memory) the same run took about an hour; raise `DEMO_TIMEOUT_MIN` and the run timeouts in `examples/demo/hca.toml` if it times out. Models this small slip often (an empty reply, a tool call written as text, a stop without submitting); HCA recovers from these, and the demo prints the ones it saw.
 
 ## Crates
 
