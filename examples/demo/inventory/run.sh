@@ -44,15 +44,20 @@ cp -r "$out/files/." "$scratch/own/"
 rm -rf "$scratch/own/.pytest_cache"
 cp -r "$out/files/inventory" "$scratch/acceptance/"
 cp "$HERE/test_acceptance.py" "$scratch/acceptance/"
+# The tests run as the sandbox's own user (1000), whoever runs this script.
+chmod 755 "$scratch"
+chmod -R a+rwX "$scratch/own"
+chmod -R a+rX "$scratch/acceptance"
 
 # pytest_in DIR MODE ARGS...: MODE is the mount, ro or rw (the agents'
 # tests write scratch files next to themselves).
 pytest_in() {
   local dir=$1 mode=$2; shift 2
-  # As the host user: the scratch folders are private to it (mktemp).
-  docker run --rm --user "$(id -u):$(id -g)" --network none --read-only --tmpfs /tmp --cap-drop ALL \
-    --security-opt no-new-privileges --pids-limit 256 --memory 1g \
-    -v "$dir:/w:$mode,Z" -w /w -e PYTHONPATH=/w -e PYTHONDONTWRITEBYTECODE=1 "$IMAGE" \
+  # The same limits as HCA's sandbox (crates/hca-sandbox).
+  docker run --rm --init --user 1000:1000 --network none --read-only --tmpfs /tmp \
+    --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 \
+    --memory 1g --memory-swap 1g --cpus 2 \
+    -v "$dir:/w:$mode,Z" -w /w -e HOME=/tmp -e PYTHONPATH=/w -e PYTHONDONTWRITEBYTECODE=1 "$IMAGE" \
     timeout 300 python -m pytest -q -p no:cacheprovider "$@"
 }
 

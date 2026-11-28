@@ -273,14 +273,18 @@ fn model_mistake(error: &LlmError) -> Option<Mistake> {
 /// - `write_file {...}`: a tool's name right before its arguments, also
 ///   with a colon, in backticks or in parentheses (`write_file({...})`).
 ///
-/// Either must start its own line or end the reply ([`meant_as_call`]), so a
-/// call the model only mentions in prose doesn't run.
+/// Calls a model only mentions in prose don't run: all of them count only
+/// when the reply holds nothing else (but fences, backticks and
+/// `<tool_call>` tags); otherwise only a call that ends the reply right
+/// after a full sentence counts, as when a model says what it decided and
+/// then writes the call ("I approve the work. `submit_work {...}`").
 ///
 /// Only an exact name of one of the request's tools, with an object of
 /// arguments, counts. Anything else is left as text, so ordinary JSON in a
 /// reply is never mistaken for a call.
 fn tool_calls_in_text(content: &str, tools: &[crate::ToolSpec]) -> Vec<(String, Value)> {
-    let mut calls = Vec::new();
+    // Each call with where its text starts and ends.
+    let mut found_calls = Vec::new();
     let mut offset = 0;
     while let Some(found) = content[offset..].find('{') {
         let start = offset + found;
@@ -288,21 +292,34 @@ fn tool_calls_in_text(content: &str, tools: &[crate::ToolSpec]) -> Vec<(String, 
         match stream.next() {
             Some(Ok(value)) => {
                 let end = start + stream.byte_offset();
-                let (before, after) = (&content[..start], &content[end..]);
-                let call = match named_object_call(&value, tools) {
-                    Some(call) => meant_as_call(before, after).then_some(call),
-                    None => prefixed_call(before, value, tools).filter(|(name, _)| {
-                        let head = call_head(before);
-                        meant_as_call(&head[..head.len() - name.len()], after)
-                    }),
+                let before = &content[..start];
+                let found = match named_object_call(&value, tools) {
+                    Some(call) => Some((start, call)),
+                    None => prefixed_call(before, value, tools)
+                        .map(|call| (call_head(before).len() - call.0.len(), call)),
                 };
-                calls.extend(call);
+                found_calls.extend(found.map(|(from, call)| (from, end, call)));
                 offset = end;
             }
             _ => offset = start + 1,
         }
     }
-    calls
+    let mut rest = String::new();
+    let mut last_end = 0;
+    for (from, end, _) in &found_calls {
+        rest.push_str(&content[last_end..*from]);
+        last_end = *end;
+    }
+    rest.push_str(&content[last_end..]);
+    if is_markup(&rest) {
+        return found_calls.into_iter().map(|(_, _, call)| call).collect();
+    }
+    match found_calls.pop() {
+        Some((from, end, call)) if is_markup(&content[end..]) && ends_sentence(&content[..from]) => {
+            vec![call]
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn is_tool(name: &str, tools: &[crate::ToolSpec]) -> bool {
@@ -334,23 +351,27 @@ fn call_head(before: &str) -> &str {
     before.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '(' | ':' | '`'))
 }
 
-/// Whether text found at `before`/`after` is a call the model meant to
-/// make, not one it mentions. It must start its own line (after a backtick
-/// or `<tool_call>` at most), or start a sentence and end the reply, as when
-/// a model says what it decided and then writes the call. "The call would be
-/// `submit {...}`." is prose, wherever it stands.
-fn meant_as_call(before: &str, after: &str) -> bool {
-    let line = before.rsplit('\n').next().unwrap_or_default();
-    let lead = line.trim_end_matches(|c: char| c.is_whitespace() || c == '`');
-    let lead = lead.strip_suffix("<tool_call>").unwrap_or(lead).trim_end();
-    let starts_line = lead.is_empty();
-    let starts_sentence = starts_line || lead.ends_with(['.', '!', '?', ':']);
-    let ends_reply = after
-        .trim_matches(|c: char| c.is_whitespace() || matches!(c, ')' | '`'))
-        .trim_start_matches("</tool_call>")
-        .trim_matches(|c: char| c.is_whitespace() || c == '`')
-        .is_empty();
-    starts_line || (starts_sentence && ends_reply)
+/// Whether `text` holds nothing but what may wrap calls: whitespace,
+/// backticks, fences, parentheses, colons and `<tool_call>` tags.
+fn is_markup(text: &str) -> bool {
+    text.replace("```json", "")
+        .replace("<tool_call>", "")
+        .replace("</tool_call>", "")
+        .chars()
+        .all(|c| c.is_whitespace() || matches!(c, '`' | '(' | ')' | ':'))
+}
+
+/// Whether `text` ends a sentence, ignoring trailing whitespace and
+/// backticks. Before a fence a colon counts too ("Here it is:" and a
+/// fenced call), since models introduce a call that way.
+fn ends_sentence(text: &str) -> bool {
+    let text = text.trim_end();
+    let (text, fenced) = match text.strip_suffix("```json").or_else(|| text.strip_suffix("```")) {
+        Some(head) => (head, true),
+        None => (text.trim_end_matches('`'), false),
+    };
+    let text = text.trim_end();
+    text.ends_with(['.', '!', '?']) || (fenced && text.ends_with(':'))
 }
 
 #[cfg(test)]
@@ -424,6 +445,9 @@ mod tests {
             "The example call is `submit_work {\"summary\": \"x\"}`.",
             "The example call is `submit_work {\"summary\": \"x\"}`",
             "Next I would use {\"name\": \"submit_work\", \"arguments\": {\"summary\": \"x\"}}",
+            "For example: submit_work {\"summary\": \"x\"}",
+            "```\nsubmit_work {\"summary\": \"x\"}\n```\nThat is only an example.",
+            "submit_work {\"summary\": \"x\"}\nwould finish, but the tests fail first.",
         ] {
             assert_eq!(tool_calls_in_text(text, &tools()), vec![], "{text}");
         }

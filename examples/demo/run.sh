@@ -32,10 +32,10 @@ done
 
 OLLAMA_URL=$(sed -n 's/^[[:space:]]*base_url[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$CONFIG" | head -1)
 TAGS=$(curl -sf --max-time 10 "$OLLAMA_URL/api/tags") || die "Ollama isn't reachable at $OLLAMA_URL"
-for model in $(sed -n 's/^[[:space:]]*model[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$CONFIG" | sort -u); do
+while read -r model; do
   jq -e --arg m "$model" '.models | any(.name == $m)' <<<"$TAGS" >/dev/null \
     || die "Ollama doesn't have $model; run: ollama pull $model"
-done
+done < <(sed -n 's/^[[:space:]]*model[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$CONFIG" | sort -u)
 if ! docker image inspect hca-sandbox:latest >/dev/null 2>&1; then
   echo "note: no hca-sandbox image, so agents can't run tests. Build it with:"
   echo "  docker build -t hca-sandbox -f docker/sandbox.Dockerfile docker"
@@ -48,7 +48,9 @@ mkdir -p "$DATA" "$OUT/files"
 ln -sfn "$RUN_ID" "$DEMO_DIR/output/latest"
 export RUST_LOG=${RUST_LOG:-info,sqlx=warn,hca_agents=debug}
 export HCA_CONFIG="$CONFIG" HCA_DATA_DIR="$DATA" HCA_BIND="127.0.0.1:$PORT"
-export HCA_TOKEN=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+HCA_TOKEN=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+(( ${#HCA_TOKEN} == 48 )) || die "couldn't make an access token"
+export HCA_TOKEN
 
 say "Starting HCA on $BASE (log: $OUT/hca.log)"
 # HCA's startup message holds the access token; keep it out of the log file.
