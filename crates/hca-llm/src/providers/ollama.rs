@@ -111,24 +111,37 @@ impl OllamaProvider {
             &self.retry,
             || self.client.post(&url),
             &body,
-            is_tool_call_parse_error,
+            |error| model_mistake(error).is_some(),
         )
         .await
         {
             Ok(response) => response,
-            // The model wrote a tool call Ollama couldn't parse. That's
-            // the model's mistake, not an outage: answer as Ollama does
-            // for other dropped calls (an empty reply), so the agent
-            // tells the model and the run goes on.
-            Err(error) if is_tool_call_parse_error(&error) => {
-                return Ok(ChatResponse {
-                    content: String::new(),
-                    tool_calls: Vec::new(),
-                    stop: StopReason::EndTurn,
-                    usage: Usage::default(),
-                });
+            // The model's mistake, not an outage: answer the way Ollama
+            // answers its other mistakes, so the agent tells the model and
+            // the run goes on, instead of the job failing.
+            Err(error) => {
+                return match model_mistake(&error) {
+                    // An empty reply, as Ollama gives for other dropped calls.
+                    Some(Mistake::UnparsableCall) => Ok(ChatResponse {
+                        content: String::new(),
+                        tool_calls: Vec::new(),
+                        stop: StopReason::EndTurn,
+                        usage: Usage::default(),
+                    }),
+                    // The call itself, so the toolbox answers "no tool named".
+                    Some(Mistake::UnknownTool(name)) => Ok(ChatResponse {
+                        content: String::new(),
+                        tool_calls: vec![ToolCall {
+                            id: format!("ollama-{}", self.next_call_id.fetch_add(1, Ordering::Relaxed)),
+                            name,
+                            arguments: json!({}),
+                        }],
+                        stop: StopReason::ToolUse,
+                        usage: Usage::default(),
+                    }),
+                    None => Err(error),
+                };
             }
-            Err(error) => return Err(error),
         };
 
         let mut content = response.message.content;
@@ -224,11 +237,26 @@ fn normalize_arguments(value: Value) -> Value {
     }
 }
 
-/// Ollama's answer when a model's tool call isn't valid JSON (or XML, for
-/// Qwen's templates): HTTP 500 with "error parsing tool call", e.g. for
-/// gpt-oss and qwen3.6. Other models get an empty reply instead.
-fn is_tool_call_parse_error(error: &LlmError) -> bool {
-    matches!(error, LlmError::Status { status: 500, body, .. } if body.contains("error parsing tool call"))
+/// A model mistake Ollama reports as an error status (HTTP 500) rather than
+/// in its reply. Resending won't fix either: the model has to be told.
+#[derive(Debug, PartialEq)]
+enum Mistake {
+    /// "error parsing tool call": the call wasn't valid JSON (or XML, for
+    /// Qwen's templates), e.g. from gpt-oss or qwen3.6. Other models get an
+    /// empty reply for the same mistake.
+    UnparsableCall,
+    /// "tool 'x' not found": the model called a tool it wasn't offered.
+    UnknownTool(String),
+}
+
+fn model_mistake(error: &LlmError) -> Option<Mistake> {
+    let LlmError::Status { status: 500, body, .. } = error else { return None };
+    if body.contains("error parsing tool call") {
+        return Some(Mistake::UnparsableCall);
+    }
+    let (_, rest) = body.split_once("tool '")?;
+    let (name, _) = rest.split_once("' not found")?;
+    Some(Mistake::UnknownTool(name.to_owned()))
 }
 
 /// Tool calls a model wrote as text instead of in Ollama's `tool_calls`

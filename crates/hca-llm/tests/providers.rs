@@ -282,6 +282,28 @@ async fn ollama_tool_call_parse_errors_become_an_empty_reply_at_once() {
 }
 
 #[tokio::test]
+async fn ollama_unknown_tool_errors_become_that_call_at_once() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(
+            ResponseTemplate::new(500).set_body_string(r#"{"error":"tool 'list_files' not found"}"#),
+        )
+        .mount(&server)
+        .await;
+
+    let provider = ProviderConfig::Ollama { base_url: server.uri(), num_ctx: Some(16_384), think: None };
+    let llm = config(provider, "ministral-3:14b").build_with_env(env).unwrap();
+    let response = llm.chat(ROLE, &conversation(), &budget()).await.unwrap();
+
+    assert_eq!(response.stop, StopReason::ToolUse);
+    assert_eq!(response.tool_calls.len(), 1);
+    assert_eq!(response.tool_calls[0].name, "list_files");
+    assert_eq!(response.tool_calls[0].arguments, json!({}));
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn other_ollama_server_errors_are_still_retried() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
