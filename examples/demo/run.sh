@@ -7,7 +7,8 @@
 #
 # Needs: cargo, curl, jq, Ollama with the models in examples/demo/hca.toml,
 # and Docker with the hca-sandbox image (without it, agents can't run tests).
-# Env: DEMO_CONFIG (default examples/demo/hca.toml), DEMO_TIMEOUT_MIN (default 90), HCA_DEMO_PORT (default 8090).
+# Env: DEMO_CONFIG (default examples/demo/hca.toml), DEMO_TIMEOUT_MIN (default 90), HCA_DEMO_PORT (default 8090),
+# DEMO_RUN_ID (the output folder name; default the start time).
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -17,7 +18,7 @@ IDEA=${1:-"A small Python module, wordfreq.py, with a function top_words(text, n
 PORT=${HCA_DEMO_PORT:-8090}
 TIMEOUT_MIN=${DEMO_TIMEOUT_MIN:-90}
 BASE="http://127.0.0.1:$PORT"
-RUN_ID=$(date +%Y%m%d-%H%M%S)
+RUN_ID=${DEMO_RUN_ID:-$(date +%Y%m%d-%H%M%S)}
 DATA="$DEMO_DIR/data/$RUN_ID"
 OUT="$DEMO_DIR/output/$RUN_ID"
 
@@ -29,9 +30,9 @@ for tool in cargo curl jq; do
   command -v "$tool" >/dev/null || die "$tool is required"
 done
 
-OLLAMA_URL=$(sed -n 's/^base_url = "\(.*\)"/\1/p' "$CONFIG" | head -1)
+OLLAMA_URL=$(sed -n 's/^[[:space:]]*base_url[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$CONFIG" | head -1)
 TAGS=$(curl -sf "$OLLAMA_URL/api/tags") || die "Ollama isn't reachable at $OLLAMA_URL"
-for model in $(sed -n 's/^model = "\(.*\)"/\1/p' "$CONFIG" | sort -u); do
+for model in $(sed -n 's/^[[:space:]]*model[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$CONFIG" | sort -u); do
   jq -e --arg m "$model" '.models | any(.name == $m)' <<<"$TAGS" >/dev/null \
     || die "Ollama doesn't have $model; run: ollama pull $model"
 done
@@ -50,11 +51,12 @@ export HCA_CONFIG="$CONFIG" HCA_DATA_DIR="$DATA" HCA_BIND="127.0.0.1:$PORT"
 export HCA_TOKEN=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
 
 say "Starting HCA on $BASE (log: $OUT/hca.log)"
-./target/release/hca serve >"$OUT/hca.log" 2>&1 &
+# HCA's startup message holds the access token; keep it out of the log file.
+./target/release/hca serve > >(sed -u '/token=/d' >"$OUT/hca.log") 2>&1 &
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null || true' EXIT
 
-api() { curl -sf -H "Authorization: Bearer $HCA_TOKEN" -H 'Content-Type: application/json' "$@"; }
+api() { curl -sf --max-time 60 -H "Authorization: Bearer $HCA_TOKEN" -H 'Content-Type: application/json' "$@"; }
 
 for _ in $(seq 60); do
   api "$BASE/api/health" >/dev/null 2>&1 && break
@@ -67,7 +69,7 @@ say "Submitting the idea"
 echo "$IDEA"
 PROJECT=$(api -X POST "$BASE/api/projects/" \
   -d "$(jq -n --arg idea "$IDEA" '{name: "Demo", idea: $idea}')" | jq -r .project_id)
-echo "project $PROJECT (dashboard: $BASE/?token=$HCA_TOKEN)"
+echo "project $PROJECT (dashboard: $BASE/#token=$HCA_TOKEN)"
 
 say "Following the project (up to $TIMEOUT_MIN min)"
 START=$(date +%s)
@@ -98,7 +100,7 @@ api "$BASE/api/projects/$PROJECT/messages" >"$OUT/activity.json" || true
 api "$BASE/api/projects/$PROJECT/artifacts" >"$OUT/artifacts.json"
 jq -r '.[].filename' "$OUT/artifacts.json" | while read -r file; do
   mkdir -p "$OUT/files/$(dirname "$file")"
-  jq -r --arg f "$file" '.[] | select(.filename == $f) | .content' "$OUT/artifacts.json" >"$OUT/files/$file"
+  jq -j --arg f "$file" '.[] | select(.filename == $f) | .content' "$OUT/artifacts.json" >"$OUT/files/$file"
 done
 say "Files the agents wrote ($OUT/files):"
 (cd "$OUT/files" && find . -type f | sort | sed 's|^\./|  |')

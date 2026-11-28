@@ -144,7 +144,7 @@ impl OllamaProvider {
             }
         };
 
-        let mut content = response.message.content;
+        let content = response.message.content;
         let mut calls: Vec<(String, Value)> = response
             .message
             .tool_calls
@@ -152,12 +152,9 @@ impl OllamaProvider {
             .map(|call| (call.function.name, normalize_arguments(call.function.arguments)))
             .collect();
         if calls.is_empty() {
+            // The reply text stays as it is: it may hold reasoning the
+            // model needs on its next turn.
             calls = tool_calls_in_text(&content, &request.tools);
-            if !calls.is_empty() {
-                // The text was the calls; keeping it would repeat them in
-                // the conversation as prose.
-                content.clear();
-            }
         }
         // Ollama doesn't give tool calls ids; make unique ones so results
         // can still be matched to calls.
@@ -269,6 +266,9 @@ fn model_mistake(error: &LlmError) -> Option<Mistake> {
 /// - `write_file {...}`: a tool's name right before its arguments, also
 ///   with a colon, in backticks or in parentheses (`write_file({...})`).
 ///
+/// Either must start its own line or end the reply ([`meant_as_call`]), so a
+/// call the model only mentions in prose doesn't run.
+///
 /// Only an exact name of one of the request's tools, with an object of
 /// arguments, counts. Anything else is left as text, so ordinary JSON in a
 /// reply is never mistaken for a call.
@@ -280,13 +280,17 @@ fn tool_calls_in_text(content: &str, tools: &[crate::ToolSpec]) -> Vec<(String, 
         let mut stream = serde_json::Deserializer::from_str(&content[start..]).into_iter::<Value>();
         match stream.next() {
             Some(Ok(value)) => {
-                let before = &content[..start];
-                if let Some(call) =
-                    named_object_call(&value, tools).or_else(|| prefixed_call(before, value, tools))
-                {
-                    calls.push(call);
-                }
-                offset = start + stream.byte_offset();
+                let end = start + stream.byte_offset();
+                let (before, after) = (&content[..start], &content[end..]);
+                let call = match named_object_call(&value, tools) {
+                    Some(call) => meant_as_call(before, after).then_some(call),
+                    None => prefixed_call(before, value, tools).filter(|(name, _)| {
+                        let head = call_head(before);
+                        meant_as_call(&head[..head.len() - name.len()], after)
+                    }),
+                };
+                calls.extend(call);
+                offset = end;
             }
             _ => offset = start + 1,
         }
@@ -314,9 +318,33 @@ fn prefixed_call(before: &str, arguments: Value, tools: &[crate::ToolSpec]) -> O
     if !arguments.is_object() {
         return None;
     }
-    let head = before.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '(' | ':' | '`'));
-    let name = head.rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next()?;
+    let name = call_head(before).rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next()?;
     is_tool(name, tools).then(|| (name.to_owned(), arguments))
+}
+
+/// `before` without what may sit between a tool's name and its arguments.
+fn call_head(before: &str) -> &str {
+    before.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '(' | ':' | '`'))
+}
+
+/// Whether text found at `before`/`after` is a call the model meant to
+/// make, not one it mentions: it starts its own line (after a backtick or
+/// `<tool_call>` at most), or nothing but closing marks follows it, as when
+/// a model says what it decided and then writes the call. "The call would
+/// be `submit {...}`, but first ..." is prose.
+fn meant_as_call(before: &str, after: &str) -> bool {
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    let starts_line = line
+        .trim()
+        .trim_start_matches("<tool_call>")
+        .trim_matches(|c: char| c.is_whitespace() || c == '`')
+        .is_empty();
+    let ends_reply = after
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, ')' | '`' | '.'))
+        .trim_start_matches("</tool_call>")
+        .trim_matches(|c: char| c.is_whitespace() || c == '`')
+        .is_empty();
+    starts_line || ends_reply
 }
 
 #[cfg(test)]
@@ -359,17 +387,37 @@ mod tests {
     #[test]
     fn a_name_before_its_arguments_is_a_call() {
         let text = concat!(
-            "The tests pass. I approve the work. submit_work {\"summary\": \"ok\"}\n",
-            "write_file({\"path\": \"b.py\", \"content\": \"\"}) and `submit_work`: {\"summary\": \"again\"}",
+            "write_file({\"path\": \"b.py\", \"content\": \"\"})\n",
+            "`submit_work`: {\"summary\": \"again\"}",
         );
         assert_eq!(
             tool_calls_in_text(text, &tools()),
             vec![
-                ("submit_work".to_owned(), json!({"summary": "ok"})),
                 ("write_file".to_owned(), json!({"path": "b.py", "content": ""})),
                 ("submit_work".to_owned(), json!({"summary": "again"})),
             ]
         );
+    }
+
+    #[test]
+    fn a_call_after_the_verdict_ends_the_reply() {
+        // What qwen3:8b wrote as a critic.
+        let text = "The tests are real and passing. I approve the work. submit_work {\"summary\": \"ok\"}";
+        assert_eq!(
+            tool_calls_in_text(text, &tools()),
+            vec![("submit_work".to_owned(), json!({"summary": "ok"}))]
+        );
+    }
+
+    #[test]
+    fn calls_mentioned_in_prose_are_left_alone() {
+        for text in [
+            "The example call is `submit_work {\"summary\": \"x\"}`, but first I'll run the tests.",
+            "Use {\"name\": \"write_file\", \"arguments\": {\"path\": \"a\"}} later; now I read the file.",
+            "Calling write_file({\"path\": \"a\", \"content\": \"\"}) would overwrite it, so I won't.",
+        ] {
+            assert_eq!(tool_calls_in_text(text, &tools()), vec![], "{text}");
+        }
     }
 
     #[test]

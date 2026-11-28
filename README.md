@@ -66,13 +66,13 @@ Most failures were a model going in circles until the project's token budget ran
 
 ### A harder demo, scored by hidden tests
 
-`examples/demo/inventory/run.sh` asks for a small package with an exact API (`idea.txt`): a data model with error rules, JSON storage that rejects malformed data, and an argparse CLI with four subcommands, each with tests. When the project ends, two suites run against what the agents built: their own tests, and `test_acceptance.py`, 16 tests of the spec that the agents never see. The run passes only when the project completes and every acceptance test passes.
+`examples/demo/inventory/run.sh` asks for a small package with an exact API (`idea.txt`): a data model with error rules, JSON storage that rejects malformed data, and an argparse CLI with four subcommands, each with tests. When the project ends, two suites run against what the agents built: their own tests, and `test_acceptance.py`, 16 tests of the spec that the agents never see. Each suite runs in the `hca-sandbox` image on its own throwaway copy, and the acceptance copy holds only the package and the hidden test, so nothing the agents wrote (a `conftest.py`, say) can change how it's scored. The run passes only when the project completes and every acceptance test passes.
 
 ```sh
 examples/demo/inventory/run.sh
 ```
 
-It allows 6 tasks and 1M tokens (`examples/demo/inventory/hca.toml`). With `gemma4:12b` on the RX 6800 it passed 3 runs out of 3: each planned three tasks (models, storage, CLI), took 21 to 25 minutes and 510k to 840k tokens, and passed all 16 acceptance tests and its own 17 to 24.
+It allows 6 tasks and 1M tokens (`examples/demo/inventory/hca.toml`). With `gemma4:12b` on the RX 6800 it passed 3 runs out of 3: each planned three tasks (models, storage, CLI), took 21 to 25 minutes and 510k to 840k tokens, and passed all 16 acceptance tests and its own 17 to 24. (Those runs predate one clarification to `idea.txt`: it now names the JSON keys `storage.py` must write, which the acceptance tests rely on.)
 
 ## Crates
 

@@ -488,4 +488,38 @@ mod tests {
         let Message::ToolResult { content, .. } = &message else { unreachable!() };
         assert!(content.ends_with("FAILED test_x"), "{content}");
     }
+
+    fn reply(content: &str, stop: StopReason) -> hca_llm::ChatResponse {
+        hca_llm::ChatResponse {
+            content: content.into(),
+            tool_calls: Vec::new(),
+            stop,
+            usage: Usage::default(),
+        }
+    }
+
+    #[test]
+    fn each_kind_of_stop_gets_its_own_reminder() {
+        let empty_cut = reminder(&reply("", StopReason::MaxTokens), "submit");
+        assert!(
+            empty_cut.contains("none of it was used") && empty_cut.contains("smaller parts"),
+            "{empty_cut}"
+        );
+        let cut = reminder(&reply("partial answer", StopReason::MaxTokens), "submit");
+        assert!(cut.contains("cut off") && cut.contains("Continue"), "{cut}");
+        let empty = reminder(&reply("  \n", StopReason::EndTurn), "submit");
+        assert!(empty.contains("weren't valid JSON"), "{empty}");
+        let prose = reminder(&reply("I approve.", StopReason::EndTurn), "submit_review");
+        assert!(prose.contains("haven't finished") && prose.contains("`submit_review`"), "{prose}");
+    }
+
+    #[test]
+    fn reply_excerpts_are_one_short_line() {
+        assert_eq!(reply_excerpt("  "), "(empty)");
+        assert_eq!(reply_excerpt("a\n\n  b\tc"), "a b c");
+        let long = "é".repeat(REPLY_EXCERPT_CHARS + 10);
+        let excerpt = reply_excerpt(&long);
+        assert_eq!(excerpt.chars().count(), REPLY_EXCERPT_CHARS + 1, "cut on a character, with an ellipsis");
+        assert!(excerpt.ends_with('…'));
+    }
 }

@@ -254,7 +254,7 @@ async fn ollama_tool_calls_written_as_text_become_calls() {
     let response = llm.chat(ROLE, &conversation(), &budget()).await.unwrap();
 
     assert_eq!(response.stop, StopReason::ToolUse);
-    assert_eq!(response.content, "");
+    assert_eq!(response.content, "I'll look. read_file {\"path\": \"a.py\"}", "the reply text is kept");
     assert_eq!(response.tool_calls.len(), 1);
     assert_eq!(response.tool_calls[0].name, "read_file");
     assert_eq!(response.tool_calls[0].arguments, json!({"path": "a.py"}));
