@@ -36,9 +36,9 @@ user = "1000:1000"
 [llm]
 timeout_secs = 600
 
-# gpt-oss:20b (13 GB) fits a 16 GB GPU and was the most reliable model tried
-# for this demo. For an 8 GB GPU use qwen3:8b with `think = false` here
-# (faster, but it stalls more often).
+# gemma4:12b (8 GB, needs Ollama 0.40 or newer) completed this demo 5 times
+# out of 5 on a 16 GB GPU, the only model tried that never failed. For Qwen
+# models, add `think = false` here: it makes them much faster and steadier.
 [llm.providers.local]
 kind = "ollama"
 base_url = "http://localhost:11434"
@@ -46,11 +46,11 @@ num_ctx = 32768
 
 [llm.roles.pm]
 provider = "local"
-model = "gpt-oss:20b"
+model = "gemma4:12b"
 
 [llm.roles.coder]
 provider = "local"
-model = "gpt-oss:20b"
+model = "gemma4:12b"
 max_tokens = 4096
 # Low: at the default, qwen3 more often writes tool calls whose JSON Ollama
 # can't parse, and Ollama then drops the call.
@@ -58,5 +58,5 @@ temperature = 0.2
 
 [llm.roles.critic]
 provider = "local"
-model = "gpt-oss:20b"
+model = "gemma4:12b"
 temperature = 0.0

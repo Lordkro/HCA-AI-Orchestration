@@ -45,20 +45,24 @@ Without Docker, HCA still runs, but agents can't run commands or tests; reviewer
 `examples/demo/run.sh` runs a whole project end to end on local models: it starts HCA with its own config and data folder, submits an idea, prints progress until the project ends, and saves the tasks, activity log and the files the agents wrote under `examples/demo/output/`.
 
 ```sh
-ollama pull gpt-oss:20b
+ollama pull gemma4:12b                                # needs Ollama 0.40 or newer
 examples/demo/run.sh                                  # a small Python module with pytest tests
 examples/demo/run.sh "a CLI that converts CSV to JSON"  # or your own idea
 DEMO_CONFIG=my-demo.toml examples/demo/run.sh           # with other models or limits
 ```
 
-It uses `gpt-oss:20b` for every role, with small limits (4 tasks, 400k tokens). Measured on an RX 6800 (16 GB, Ollama with Vulkan), with the whole model on the GPU:
+It uses `gemma4:12b` for every role, with small limits (4 tasks, 400k tokens, 40 steps per agent run). Five runs of the default idea per model, on an RX 6800 (16 GB) with Ollama 0.40.19 on Vulkan, every model fully on the GPU and with the same config (Qwen models with `think = false`):
 
-| Model | Generation | Prompt | Demo runs completed | Time per completed run |
-| --- | --- | --- | --- | --- |
-| `gpt-oss:20b` | 87 tok/s | 1,500 tok/s | 4 of 4 | 45 s to 5.5 min |
-| `qwen3:8b` (`think = false`) | 67 tok/s | 650 tok/s | 3 of 5 (2 failures used all 25 steps) | 2 to 11 min |
+| Model | Generation | Prompt | Completed | Time (median) | Tests written (all passing) |
+| --- | --- | --- | --- | --- | --- |
+| `gemma4:12b` | 85 tok/s | 950 tok/s | 5 of 5 | 95 s | 6 to 9 |
+| `qwen3.5:9b` | 67 tok/s | 1,600 tok/s | 4 of 5 | 68 s | 11 to 15 |
+| `gpt-oss:20b` | 88 tok/s | 1,740 tok/s | 4 of 5 | 65 s (one run 11 min) | 6 to 11 |
+| `ministral-3:14b` | 45 tok/s | 960 tok/s | 2 of 5 | 61 s | 8 to 9 |
+| `qwen3:8b` | 69 tok/s | 1,410 tok/s | 2 of 5 | 110 s | 1 |
+| `qwen2.5-coder:7b` | 85 tok/s | 1,690 tok/s | 0 of 5 | – | – |
 
-The `qwen3:8b` runs allowed 25 steps per agent run and the `gpt-oss:20b` runs 40, the demo's setting now. `gpt-oss:20b` also wrote better tests. `qwen3.6:35b` (35 GB loaded at a 32k context) only fits 40% on a 16 GB card and processes prompts at about 23 tok/s, so each call spends minutes reading its prompt. A model that doesn't fit in VRAM is slower by an order of magnitude or more; check `ollama ps`. Models this small slip often (an empty reply, a tool call written as text, a stop without submitting); HCA recovers from these, and the demo prints the ones it saw.
+Most failures were a model going in circles until the project's token budget ran out; `qwen2.5-coder:7b` instead planned research and spec tasks it then couldn't finish. `qwen3.6:35b` doesn't fit a 16 GB card (35 GB loaded at a 32k context, 40% on the GPU) and reads prompts at about 23 tok/s, so each call spends minutes on its prompt. A model that doesn't fit in VRAM is slower by an order of magnitude or more; check `ollama ps`. Models this small slip often (an empty reply, a tool call written as text, a stop without submitting); HCA recovers from these, and the demo prints the ones it saw.
 
 ## Crates
 
