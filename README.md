@@ -64,6 +64,16 @@ It uses `gemma4:12b` for every role, with small limits (4 tasks, 400k tokens, 40
 
 Most failures were a model going in circles until the project's token budget ran out; `qwen2.5-coder:7b` instead planned research and spec tasks it then couldn't finish. `qwen3.6:35b` doesn't fit a 16 GB card (35 GB loaded at a 32k context, 40% on the GPU) and reads prompts at about 23 tok/s, so each call spends minutes on its prompt. A model that doesn't fit in VRAM is slower by an order of magnitude or more; check `ollama ps`. Models this small slip often (an empty reply, a tool call written as text, a stop without submitting); HCA recovers from these, and the demo prints the ones it saw.
 
+### A harder demo, scored by hidden tests
+
+`examples/demo/inventory/run.sh` asks for a small package with an exact API (`idea.txt`): a data model with error rules, JSON storage that rejects malformed data, and an argparse CLI with four subcommands, each with tests. When the project ends, two suites run against what the agents built: their own tests, and `test_acceptance.py`, 16 tests of the spec that the agents never see. The run passes only when the project completes and every acceptance test passes.
+
+```sh
+examples/demo/inventory/run.sh
+```
+
+It allows 6 tasks and 1M tokens (`examples/demo/inventory/hca.toml`). With `gemma4:12b` on the RX 6800 it passed 3 runs out of 3: each planned three tasks (models, storage, CLI), took 21 to 25 minutes and 510k to 840k tokens, and passed all 16 acceptance tests and its own 17 to 24.
+
 ## Crates
 
 | Crate | Purpose |

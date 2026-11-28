@@ -1,0 +1,11 @@
+A Python package `inventory` (standard library only, Python 3.12) for tracking stock, with these three modules and pytest tests for each under `tests/`:
+
+1. `inventory/models.py`: a dataclass `Item(sku: str, name: str, quantity: int, price: float)` and a class `Inventory` with:
+   - `add(item)`: adds an item; raises `ValueError` if the SKU already exists or if quantity or price is negative.
+   - `remove(sku, quantity)`: lowers an item's stock by `quantity`; raises `KeyError` for an unknown SKU and `ValueError` if there isn't enough stock. An item whose stock reaches 0 stays in the inventory.
+   - `get(sku) -> Item`: raises `KeyError` for an unknown SKU.
+   - `items() -> list[Item]`: all items sorted by SKU.
+   - `low_stock(threshold) -> list[Item]`: items with quantity strictly below `threshold`, sorted by SKU.
+   - `total_value() -> float`: the sum of quantity * price over all items.
+2. `inventory/storage.py`: `save(inventory, path)` writes the inventory as JSON; `load(path) -> Inventory` reads it back, returns an empty `Inventory` if the file doesn't exist, and raises `ValueError` if the file isn't valid JSON or an item is missing a field.
+3. `inventory/cli.py`: `main(argv: list[str]) -> int`, using argparse, with a global `--db PATH` option (default `inventory.json`) and the subcommands `add SKU NAME QTY PRICE`, `remove SKU QTY`, `list` (one line per item: `SKU NAME QTY PRICE`, sorted by SKU) and `report --low N` (prints the SKUs below N, one per line, then a final line `total value: X` with X to two decimals). Changes are saved to the database file. On an error it prints a message to stderr and returns 1; otherwise it returns 0.

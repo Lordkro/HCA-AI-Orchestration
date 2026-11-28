@@ -44,6 +44,7 @@ say "Building HCA"
 cargo build --release --locked -p hca
 
 mkdir -p "$DATA" "$OUT/files"
+ln -sfn "$RUN_ID" "$DEMO_DIR/output/latest"
 export RUST_LOG=${RUST_LOG:-info,sqlx=warn,hca_agents=debug}
 export HCA_CONFIG="$CONFIG" HCA_DATA_DIR="$DATA" HCA_BIND="127.0.0.1:$PORT"
 export HCA_TOKEN=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
