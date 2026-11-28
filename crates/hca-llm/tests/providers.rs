@@ -235,6 +235,32 @@ async fn ollama_sends_options_and_gets_unique_call_ids() {
 }
 
 #[tokio::test]
+async fn ollama_tool_calls_written_as_text_become_calls() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "message": {"role": "assistant", "content": "I'll look. read_file {\"path\": \"a.py\"}"},
+            "done": true,
+            "done_reason": "stop",
+            "prompt_eval_count": 50,
+            "eval_count": 10
+        })))
+        .mount(&server)
+        .await;
+
+    let provider = ProviderConfig::Ollama { base_url: server.uri(), num_ctx: Some(16_384), think: None };
+    let llm = config(provider, "qwen2.5-coder:7b").build_with_env(env).unwrap();
+    let response = llm.chat(ROLE, &conversation(), &budget()).await.unwrap();
+
+    assert_eq!(response.stop, StopReason::ToolUse);
+    assert_eq!(response.content, "");
+    assert_eq!(response.tool_calls.len(), 1);
+    assert_eq!(response.tool_calls[0].name, "read_file");
+    assert_eq!(response.tool_calls[0].arguments, json!({"path": "a.py"}));
+}
+
+#[tokio::test]
 async fn server_errors_are_retried_then_succeed() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

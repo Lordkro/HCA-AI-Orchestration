@@ -1,0 +1,61 @@
+# Config for the end-to-end demo (examples/demo/run.sh).
+#
+# Everything runs locally through Ollama, with small limits so a run finishes
+# in minutes rather than hours. run.sh sets the address and data folder
+# (HCA_BIND, HCA_DATA_DIR), so nothing here touches your own hca.toml or data.
+
+[server]
+bind = "127.0.0.1:8090"
+
+[storage]
+data_dir = "examples/demo/data"
+
+[limits]
+max_revisions = 2
+max_retries = 1
+max_tasks = 4
+max_parallel_tasks = 1
+project_token_budget = 400000
+task_timeout_minutes = 30
+
+[orchestrator]
+workers = 1
+max_steps = 25
+brief_tokens = 6000
+run_timeout_minutes = 30
+
+[sandbox]
+enabled = true
+image = "hca-sandbox:latest"
+memory_mb = 1024
+cpus = 2.0
+pids_limit = 256
+network = false
+user = "1000:1000"
+
+[llm]
+timeout_secs = 600
+
+[llm.providers.local]
+kind = "ollama"
+base_url = "http://localhost:11434"
+num_ctx = 32768
+# Off: much faster on local hardware, and qwen3 then calls tools directly.
+think = false
+
+[llm.roles.pm]
+provider = "local"
+model = "qwen3:8b"
+
+[llm.roles.coder]
+provider = "local"
+model = "qwen3:8b"
+max_tokens = 4096
+# Low: at the default, qwen3 more often writes tool calls whose JSON Ollama
+# can't parse, and Ollama then drops the call.
+temperature = 0.2
+
+[llm.roles.critic]
+provider = "local"
+model = "qwen3:8b"
+temperature = 0.0

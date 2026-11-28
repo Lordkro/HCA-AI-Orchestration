@@ -7,3 +7,7 @@
 
 # Runtime data: database, access token, project workspaces
 /data/
+
+# Demo runs (examples/demo/run.sh)
+/examples/demo/data/
+/examples/demo/output/

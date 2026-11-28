@@ -171,17 +171,23 @@ impl<'a> Agent<'a> {
             conversation.messages.push(response.to_message());
 
             if response.tool_calls.is_empty() {
-                let nudge = if response.stop == StopReason::MaxTokens {
-                    format!("Your reply was cut off at the output limit. Continue, and finish by calling `{finish}`.")
-                } else {
+                // The run's only record of why a model stalls: the reply
+                // itself isn't stored anywhere else.
+                tracing::warn!(
+                    ?role,
+                    step,
+                    stop = ?response.stop,
+                    reply = %reply_excerpt(&response.content),
+                    "the model ended its turn without calling a tool"
+                );
+                // Cut-off replies don't count: the model was still going.
+                if response.stop != StopReason::MaxTokens {
                     reminders += 1;
                     if reminders > self.config.max_reminders {
                         return Err(AgentError::NoSubmission(reminders));
                     }
-                    format!(
-                        "You haven't finished. Continue the task, and finish by calling the `{finish}` tool."
-                    )
-                };
+                }
+                let nudge = reminder(&response, finish);
                 conversation.messages.push(Message::user(nudge));
                 continue;
             }
@@ -197,6 +203,10 @@ impl<'a> Agent<'a> {
                     continue;
                 }
                 let mut outcome = self.toolbox.execute(role, call).await;
+                if let Message::ToolResult { is_error, content, .. } = &outcome.message {
+                    let error = if *is_error { reply_excerpt(content) } else { String::new() };
+                    tracing::debug!(?role, step, tool = %call.name, failed = *is_error, %error, "tool call");
+                }
                 if let Some(window) = window {
                     clip_result(&mut outcome.message, window);
                 }
@@ -292,6 +302,46 @@ impl Agent<'_> {
                 Err(error) => return Err(error.into()),
             }
         }
+    }
+}
+
+/// What to tell a model that ended its turn without calling a tool.
+fn reminder(response: &hca_llm::ChatResponse, finish: &str) -> String {
+    let empty = response.content.trim().is_empty();
+    match (response.stop == StopReason::MaxTokens, empty) {
+        // A tool call cut off part way is dropped whole, so "continue"
+        // would only repeat it.
+        (true, true) => format!(
+            "Your reply hit the output limit before it was complete, so none of it was used. If you were \
+             writing a file, write it in smaller parts. Finish by calling `{finish}`."
+        ),
+        (true, false) => {
+            format!("Your reply was cut off at the output limit. Continue, and finish by calling `{finish}`.")
+        }
+        // Some servers (Ollama) drop a tool call whose arguments aren't
+        // valid JSON and return nothing.
+        (false, true) => format!(
+            "Your reply was empty. If you called a tool, its arguments weren't valid JSON, so the call was \
+             lost: escape quotes and newlines inside strings and try again. Finish by calling the `{finish}` tool."
+        ),
+        (false, false) => {
+            format!("You haven't finished. Continue the task, and finish by calling the `{finish}` tool.")
+        }
+    }
+}
+
+/// Most characters of a reply that go into a log line.
+const REPLY_EXCERPT_CHARS: usize = 500;
+
+/// The start of a reply for logs, on one line.
+fn reply_excerpt(content: &str) -> String {
+    let flat = content.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
+        return "(empty)".to_owned();
+    }
+    match flat.char_indices().nth(REPLY_EXCERPT_CHARS) {
+        Some((cut, _)) => format!("{}…", &flat[..cut]),
+        None => flat,
     }
 }
 

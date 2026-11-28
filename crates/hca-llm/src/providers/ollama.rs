@@ -109,16 +109,29 @@ impl OllamaProvider {
         let response: WireResponse =
             post_json("ollama", &self.retry, || self.client.post(&url), &body).await?;
 
-        // Ollama doesn't give tool calls ids; make unique ones so results
-        // can still be matched to calls.
-        let tool_calls: Vec<ToolCall> = response
+        let mut content = response.message.content;
+        let mut calls: Vec<(String, Value)> = response
             .message
             .tool_calls
             .into_iter()
-            .map(|call| ToolCall {
+            .map(|call| (call.function.name, normalize_arguments(call.function.arguments)))
+            .collect();
+        if calls.is_empty() {
+            calls = tool_calls_in_text(&content, &request.tools);
+            if !calls.is_empty() {
+                // The text was the calls; keeping it would repeat them in
+                // the conversation as prose.
+                content.clear();
+            }
+        }
+        // Ollama doesn't give tool calls ids; make unique ones so results
+        // can still be matched to calls.
+        let tool_calls: Vec<ToolCall> = calls
+            .into_iter()
+            .map(|(name, arguments)| ToolCall {
                 id: format!("ollama-{}", self.next_call_id.fetch_add(1, Ordering::Relaxed)),
-                name: call.function.name,
-                arguments: normalize_arguments(call.function.arguments),
+                name,
+                arguments,
             })
             .collect();
         let stop = match response.done_reason.as_deref() {
@@ -128,7 +141,7 @@ impl OllamaProvider {
             Some(other) => StopReason::Other(other.to_owned()),
         };
         Ok(ChatResponse {
-            content: response.message.content,
+            content,
             tool_calls,
             stop,
             usage: Usage { input_tokens: response.prompt_eval_count, output_tokens: response.eval_count },
@@ -186,5 +199,135 @@ fn normalize_arguments(value: Value) -> Value {
         Value::String(raw) => parse_arguments(&raw),
         Value::Null => serde_json::json!({}),
         other => other,
+    }
+}
+
+/// Tool calls a model wrote as text instead of in Ollama's `tool_calls`
+/// field. Some models do this, `qwen2.5-coder` among them, and `qwen3`
+/// now and then: Ollama only recognises the format its chat template
+/// expects, so anything else arrives as plain content. Two forms are
+/// recovered, possibly inside a code fence or `<tool_call>` tags:
+///
+/// - `{"name": "write_file", "arguments": {...}}`
+/// - `write_file {...}`: a tool's name right before its arguments, also
+///   with a colon, in backticks or in parentheses (`write_file({...})`).
+///
+/// Only an exact name of one of the request's tools, with an object of
+/// arguments, counts. Anything else is left as text, so ordinary JSON in a
+/// reply is never mistaken for a call.
+fn tool_calls_in_text(content: &str, tools: &[crate::ToolSpec]) -> Vec<(String, Value)> {
+    let mut calls = Vec::new();
+    let mut offset = 0;
+    while let Some(found) = content[offset..].find('{') {
+        let start = offset + found;
+        let mut stream = serde_json::Deserializer::from_str(&content[start..]).into_iter::<Value>();
+        match stream.next() {
+            Some(Ok(value)) => {
+                let before = &content[..start];
+                if let Some(call) =
+                    named_object_call(&value, tools).or_else(|| prefixed_call(before, value, tools))
+                {
+                    calls.push(call);
+                }
+                offset = start + stream.byte_offset();
+            }
+            _ => offset = start + 1,
+        }
+    }
+    calls
+}
+
+fn is_tool(name: &str, tools: &[crate::ToolSpec]) -> bool {
+    tools.iter().any(|tool| tool.name == name)
+}
+
+/// `{"name": "...", "arguments": {...}}` (or `"parameters"`).
+fn named_object_call(value: &Value, tools: &[crate::ToolSpec]) -> Option<(String, Value)> {
+    let name = value.get("name")?.as_str()?;
+    if !is_tool(name, tools) {
+        return None;
+    }
+    let arguments = value.get("arguments").or_else(|| value.get("parameters"))?;
+    let arguments = normalize_arguments(arguments.clone());
+    arguments.is_object().then(|| (name.to_owned(), arguments))
+}
+
+/// `name {...}`: the arguments object right after a tool's name.
+fn prefixed_call(before: &str, arguments: Value, tools: &[crate::ToolSpec]) -> Option<(String, Value)> {
+    if !arguments.is_object() {
+        return None;
+    }
+    let head = before.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '(' | ':' | '`'));
+    let name = head.rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next()?;
+    is_tool(name, tools).then(|| (name.to_owned(), arguments))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::ToolSpec;
+
+    fn tools() -> Vec<ToolSpec> {
+        ["write_file", "submit_work"]
+            .map(|name| ToolSpec { name: name.into(), description: String::new(), parameters: json!({}) })
+            .into()
+    }
+
+    #[test]
+    fn calls_written_as_text_are_recovered() {
+        let text = concat!(
+            "{\"name\": \"write_file\", \"arguments\": {\"path\": \"a.py\", \"content\": \"x = {}\"}}\n",
+            "<tool_call>\n{\"name\": \"submit_work\", \"arguments\": {\"summary\": \"done\"}}\n</tool_call>",
+        );
+        assert_eq!(
+            tool_calls_in_text(text, &tools()),
+            vec![
+                ("write_file".to_owned(), json!({"path": "a.py", "content": "x = {}"})),
+                ("submit_work".to_owned(), json!({"summary": "done"})),
+            ]
+        );
+    }
+
+    #[test]
+    fn fenced_calls_and_string_arguments_are_recovered() {
+        let text = "Here it is:\n```json\n{\"name\": \"submit_work\", \"arguments\": \"{\\\"summary\\\": \\\"ok\\\"}\"}\n```";
+        assert_eq!(
+            tool_calls_in_text(text, &tools()),
+            vec![("submit_work".to_owned(), json!({"summary": "ok"}))]
+        );
+    }
+
+    #[test]
+    fn a_name_before_its_arguments_is_a_call() {
+        let text = concat!(
+            "The tests pass. I approve the work. submit_work {\"summary\": \"ok\"}\n",
+            "write_file({\"path\": \"b.py\", \"content\": \"\"}) and `submit_work`: {\"summary\": \"again\"}",
+        );
+        assert_eq!(
+            tool_calls_in_text(text, &tools()),
+            vec![
+                ("submit_work".to_owned(), json!({"summary": "ok"})),
+                ("write_file".to_owned(), json!({"path": "b.py", "content": ""})),
+                ("submit_work".to_owned(), json!({"summary": "again"})),
+            ]
+        );
+    }
+
+    #[test]
+    fn other_json_is_left_alone() {
+        for text in [
+            "The config is {\"name\": \"app\", \"arguments\": {}}.",
+            "{\"name\": \"write_file\"}",
+            "{\"name\": \"write_file\", \"arguments\": [1, 2]}",
+            "{\"tool\": \"write_file\", \"arguments\": {}}",
+            "No JSON here { at all",
+            "my_submit_work {\"summary\": \"ok\"}",
+            "submit_work is next. The settings are {\"summary\": \"ok\"}",
+            "submit_work [1, 2]",
+        ] {
+            assert_eq!(tool_calls_in_text(text, &tools()), vec![], "{text}");
+        }
     }
 }
