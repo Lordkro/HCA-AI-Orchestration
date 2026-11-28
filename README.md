@@ -45,12 +45,20 @@ Without Docker, HCA still runs, but agents can't run commands or tests; reviewer
 `examples/demo/run.sh` runs a whole project end to end on local models: it starts HCA with its own config and data folder, submits an idea, prints progress until the project ends, and saves the tasks, activity log and the files the agents wrote under `examples/demo/output/`.
 
 ```sh
-ollama pull qwen3:8b
+ollama pull gpt-oss:20b
 examples/demo/run.sh                                  # a small Python module with pytest tests
 examples/demo/run.sh "a CLI that converts CSV to JSON"  # or your own idea
+DEMO_CONFIG=my-demo.toml examples/demo/run.sh           # with other models or limits
 ```
 
-It uses `qwen3:8b` for every role, with small limits (4 tasks, 400k tokens). With the whole model on the GPU (an RX 6800, 16 GB) the default idea completed in about 2 minutes, with most model calls taking 1–3 seconds. With part of the model on the CPU (for example because another program holds GPU memory) the same run took about an hour; raise `DEMO_TIMEOUT_MIN` and the run timeouts in `examples/demo/hca.toml` if it times out. Models this small slip often (an empty reply, a tool call written as text, a stop without submitting); HCA recovers from these, and the demo prints the ones it saw.
+It uses `gpt-oss:20b` for every role, with small limits (4 tasks, 400k tokens). Measured on an RX 6800 (16 GB, Ollama with Vulkan), with the whole model on the GPU:
+
+| Model | Generation | Prompt | Demo runs completed | Time per completed run |
+| --- | --- | --- | --- | --- |
+| `gpt-oss:20b` | 87 tok/s | 1,500 tok/s | 4 of 4 | 45 s to 5.5 min |
+| `qwen3:8b` (`think = false`) | 67 tok/s | 650 tok/s | 3 of 5 (2 failures used all 25 steps) | 2 to 11 min |
+
+The `qwen3:8b` runs allowed 25 steps per agent run and the `gpt-oss:20b` runs 40, the demo's setting now. `gpt-oss:20b` also wrote better tests. `qwen3.6:35b` (35 GB loaded at a 32k context) only fits 40% on a 16 GB card and processes prompts at about 23 tok/s, so each call spends minutes reading its prompt. A model that doesn't fit in VRAM is slower by an order of magnitude or more; check `ollama ps`. Models this small slip often (an empty reply, a tool call written as text, a stop without submitting); HCA recovers from these, and the demo prints the ones it saw.
 
 ## Crates
 

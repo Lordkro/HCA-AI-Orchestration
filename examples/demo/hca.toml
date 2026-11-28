@@ -20,7 +20,7 @@ task_timeout_minutes = 30
 
 [orchestrator]
 workers = 1
-max_steps = 25
+max_steps = 40
 brief_tokens = 6000
 run_timeout_minutes = 30
 
@@ -36,20 +36,21 @@ user = "1000:1000"
 [llm]
 timeout_secs = 600
 
+# gpt-oss:20b (13 GB) fits a 16 GB GPU and was the most reliable model tried
+# for this demo. For an 8 GB GPU use qwen3:8b with `think = false` here
+# (faster, but it stalls more often).
 [llm.providers.local]
 kind = "ollama"
 base_url = "http://localhost:11434"
 num_ctx = 32768
-# Off: much faster on local hardware, and qwen3 then calls tools directly.
-think = false
 
 [llm.roles.pm]
 provider = "local"
-model = "qwen3:8b"
+model = "gpt-oss:20b"
 
 [llm.roles.coder]
 provider = "local"
-model = "qwen3:8b"
+model = "gpt-oss:20b"
 max_tokens = 4096
 # Low: at the default, qwen3 more often writes tool calls whose JSON Ollama
 # can't parse, and Ollama then drops the call.
@@ -57,5 +58,5 @@ temperature = 0.2
 
 [llm.roles.critic]
 provider = "local"
-model = "qwen3:8b"
+model = "gpt-oss:20b"
 temperature = 0.0
