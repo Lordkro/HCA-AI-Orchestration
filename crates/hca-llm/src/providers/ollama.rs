@@ -122,10 +122,12 @@ impl OllamaProvider {
             Err(error) => {
                 // Ollama ran the model before it found the mistake but
                 // doesn't say how many tokens that took; charge the most it
-                // could have, so repeated mistakes still use up the budget.
+                // could have (the call's whole reservation), so repeated
+                // mistakes still use up the budget.
+                let output_tokens = u64::from(request.max_tokens);
                 let usage = Usage {
-                    input_tokens: crate::estimate_request_tokens(request),
-                    output_tokens: u64::from(request.max_tokens),
+                    input_tokens: crate::estimate_request_tokens(request).saturating_sub(output_tokens),
+                    output_tokens,
                 };
                 return match model_mistake(&error) {
                     // An empty reply, as Ollama gives for other dropped calls.

@@ -279,6 +279,8 @@ async fn ollama_tool_call_parse_errors_become_an_empty_reply_at_once() {
     assert!(response.content.is_empty() && response.tool_calls.is_empty(), "{response:?}");
     assert!(response.usage.input_tokens > 0, "the prompt was processed: {:?}", response.usage);
     assert_eq!(response.usage.output_tokens, 1_000, "the most the model could have written");
+    let reserved = hca_llm::estimate_request_tokens(&llm.request(ROLE, &conversation()).unwrap());
+    assert_eq!(response.usage.total(), reserved, "charged the call's reservation, no more");
     assert_eq!(server.received_requests().await.unwrap().len(), 1, "resending won't fix the model's answer");
 }
 
